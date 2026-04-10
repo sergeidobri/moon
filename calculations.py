@@ -42,15 +42,33 @@ def calculate_lunar_perturbation_acceleration(x_s, y_s, z_s, x_m, y_m, z_m, r_m)
      
     return Fx, Fy, Fz 
  
-def calculate_STW_components(Fx_orb, Fy_orb, Fz_orb, nu): 
-    """Преобразование из орбитальной СК в радиальную, трансверсальную и 
-бинормальную""" 
-    c_nu, s_nu = np.cos(nu), np.sin(nu) 
-    S =  Fx_orb * c_nu + Fy_orb * s_nu 
-    T = -Fx_orb * s_nu + Fy_orb * c_nu 
-    W =  Fz_orb 
- 
-    return S, T, W 
+def calculate_STW_components(Fx_eci, Fy_eci, Fz_eci, Omega, i, u):
+    """Преобразование ускорения из ECI в орбитальные компоненты S, T, W."""
+    cO, sO = np.cos(Omega), np.sin(Omega)
+    ci, si = np.cos(i), np.sin(i)
+    cu, su = np.cos(u), np.sin(u)
+
+    r_hat = np.array([
+        cO * cu - sO * su * ci,
+        sO * cu + cO * su * ci,
+        su * si
+    ])
+    t_hat = np.array([
+        -cO * su - sO * cu * ci,
+        -sO * su + cO * cu * ci,
+        cu * si
+    ])
+    w_hat = np.array([
+        sO * si,
+        -cO * si,
+        ci
+    ])
+
+    a_vec = np.array([Fx_eci, Fy_eci, Fz_eci])
+    S = np.dot(a_vec, r_hat)
+    T = np.dot(a_vec, t_hat)
+    W = np.dot(a_vec, w_hat)
+    return S, T, W
  
 def calculate_orbital_element_derivatives(a, e, i, Omega, omega, nu, S, T, W): 
     """Расчёт производных элементов орбиты по аргументу широты u""" 
@@ -78,7 +96,7 @@ def calculate_orbital_element_derivatives(a, e, i, Omega, omega, nu, S, T, W):
      
     return dOmega_du, di_du, dp_du, de_du, domega_du 
  
-def calculate_derivatives(state, u, t, moon_params, n_moon): 
+def calculate_derivatives(state, u, t, moon_params, n_moon):
     Omega, i, p, e, omega = state 
     a_moon, e_moon, i_moon, Omega_moon, omega_moon, u_moon0 = moon_params 
      
@@ -94,20 +112,18 @@ def calculate_derivatives(state, u, t, moon_params, n_moon):
         x_s, y_s, z_s, x_m, y_m, z_m, r_m 
     ) 
      
-    Fx_orb, Fy_orb, Fz_orb = eci_to_orbital_frame(Fx_eci, Fy_eci, Fz_eci, Omega, i) 
-     
-    S, T, W = calculate_STW_components(Fx_orb, Fy_orb, Fz_orb, nu) 
+    u_arg = omega + nu
+    S, T, W = calculate_STW_components(Fx_eci, Fy_eci, Fz_eci, Omega, i, u_arg)
      
     r = calculate_radius_vector(a, e, nu) 
     sin_i_safe = np.sin(i) if abs(np.sin(i)) > 1e-10 else 1e-10 
     cot_i = np.cos(i) / sin_i_safe 
-    u_arg = omega + nu 
-     
+
     dOmega_du = (r**3 / (MU_EARTH * p)) * (np.sin(u_arg) / sin_i_safe) * W 
     di_du     = (r**3 / (MU_EARTH * p)) * np.cos(u_arg) * W 
     dp_du     = 2.0 * (r**3 / MU_EARTH) * T 
     de_du     = (r**2 / MU_EARTH) * ( 
-        np.sin(nu) * S + np.cos(nu) * (1 + r/p) * T + (e * r / p) * W 
+        np.sin(nu) * S + np.cos(nu) * (1 + r/p) * T
     ) 
  
     domega_du = (r**2 / MU_EARTH) * ( 
@@ -119,16 +135,6 @@ np.sin(u_arg) * W
     dt_du = r**2 / h 
      
     return np.array([dOmega_du, di_du, dp_du, de_du, domega_du]), S, T, W, dt_du 
- 
-def eci_to_orbital_frame(Fx_eci, Fy_eci, Fz_eci, Omega, i): 
-    """Поворот вектора ускорения из ECI в орбитальную СК спутника""" 
-    cO, sO = np.cos(Omega), np.sin(Omega) 
-    ci, si = np.cos(i), np.sin(i) 
-     
-    Fx_orb =  Fx_eci * cO + Fy_eci * sO 
-    Fy_orb = -Fx_eci * sO * ci + Fy_eci * cO * ci + Fz_eci * si 
-    Fz_orb =  Fx_eci * sO * si - Fy_eci * cO * si + Fz_eci * ci 
-    return Fx_orb, Fy_orb, Fz_orb 
  
 def rk4_step(state, u, du, t, moon_params, n_moon): 
     def f(u_val, t_val, s_val): 
@@ -152,6 +158,7 @@ def solve_kepler_equation(M, e, tol=1e-10, max_iter=100):
     e - эксцентриситет 
     Возвращает эксцентрическую аномалию E 
     """ 
+    M = np.mod(M, 2.0 * np.pi)
     # Начальное приближение 
     E = M if e < 0.8 else np.pi 
      
@@ -177,10 +184,10 @@ def calculate_moon_position_at_time(t, a_moon, e_moon, i_moon, Omega_moon, omega
     cos_E = np.cos(E_moon) 
     sin_E = np.sin(E_moon) 
      
-    nu_moon = np.arctan2( 
-        np.sqrt(1 + e_moon) * sin_E, 
-        np.sqrt(1 - e_moon) * cos_E 
-    ) 
+    nu_moon = np.arctan2(
+        np.sqrt(1.0 - e_moon**2) * sin_E,
+        cos_E - e_moon
+    )
      
     nu_moon = np.where(nu_moon < 0, nu_moon + 2*np.pi, nu_moon) 
      
@@ -213,8 +220,12 @@ def integrate_orbital_elements(a0, e0, i0, Omega0, omega0,
     Omega_moon = deg_to_rad(MOON_ORBIT['Omega_deg']) 
     u_moon0 = deg_to_rad(MOON_ORBIT['u_deg']) 
      
-    M_moon0 = u_moon0 - omega_moon 
-    M_moon0 = M_moon0 - e_moon * np.sin(M_moon0) 
+    nu_moon0 = u_moon0 - omega_moon
+    E_moon0 = 2.0 * np.arctan2(
+        np.sqrt(1.0 - e_moon) * np.sin(nu_moon0 / 2.0),
+        np.sqrt(1.0 + e_moon) * np.cos(nu_moon0 / 2.0)
+    )
+    M_moon0 = E_moon0 - e_moon * np.sin(E_moon0)
      
     n_moon = 2 * np.pi / T_MOON  
      
@@ -334,4 +345,3 @@ def calculate_orbit_3d_position(a, e, i, Omega, omega, nu_values):
     z = y_orb * np.sin(i) 
      
     return x, y, z, r 
-
